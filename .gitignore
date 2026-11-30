@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+# benchmark outputs (regenerate with the bench.* commands; see PLAN.md)
+results/
+
+# API keys (never commit)
+.env

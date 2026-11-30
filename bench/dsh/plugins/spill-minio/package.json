@@ -1,0 +1,12 @@
+{
+  "name": "bench-dsh-spill-minio",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "index.js",
+  "peerDependencies": {
+    "@deepseek-ai/dsh-spill": "0.2.2-rc.2",
+    "@deepseek-ai/cordis": "*",
+    "@deepseek-ai/schemastery": "*"
+  }
+}

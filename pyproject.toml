@@ -1,0 +1,50 @@
+[project]
+name = "checkpoint-benchmark"
+version = "0.1.0"
+description = "Persistence stress benchmark: deepagents (LangGraph) vs Claude Agent SDK on PostgreSQL"
+requires-python = ">=3.11,<3.13"
+dependencies = [
+    "deepagents==0.7.41",
+    "langgraph==1.2.24",
+    "langgraph-checkpoint==4.3.2",
+    "langgraph-checkpoint-postgres==3.2.1",
+    "langchain==1.5.2",
+    "langchain-core==1.8.4",
+    "langchain-anthropic==1.7.12",
+    "claude-agent-sdk==0.2.187",
+    "mcp==2.3.0",
+    "psycopg[binary]==3.3.9",
+    "psycopg-pool==3.3.3",
+    "starlette==1.10.0",
+    "uvicorn==0.54.0",
+    "orjson==3.13.0",
+    "httpx==0.28.1",
+    "anthropic==2.12.0",
+    "minio==7.2.20",
+    "psutil==7.2.2",
+    "pandas==3.1.1",
+    "matplotlib==3.11.2",
+    "deepseek-harness-sdk==0.2.2rc2",
+    "deepseek-harness-runtime-bin==0.2.2rc2",
+    "zstandard==0.25.0",
+    "aiomysql==0.3.2",
+    "pymysql==1.1.2",
+    "google-adk==2.15.1",
+    "litellm==1.106.2",
+    "sqlalchemy[asyncio]==2.1.9",
+    "pypdf==5.1.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+pythonpath = ["."]

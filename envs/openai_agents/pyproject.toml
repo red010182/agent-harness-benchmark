@@ -1,0 +1,18 @@
+[project]
+name = "bench-openai-agents-env"
+version = "0.1.0"
+description = "Separate venv for the OpenAI Agents SDK side (decision 2026-11-28): openai-agents 0.26.0 needs openai>=3, while ADK's litellm 1.106.2 needs openai<3."
+requires-python = ">=3.12"
+dependencies = [
+    "openai-agents==0.26.0",
+    "openai==3.59.0",
+    "mcp==2.3.0",
+    "sqlalchemy[asyncio]==2.1.9",
+    "aiomysql==0.3.2",
+    "pymysql==1.1.2",
+    "orjson==3.13.0",
+    "httpx==0.28.1",
+]
+
+[tool.uv]
+package = false
