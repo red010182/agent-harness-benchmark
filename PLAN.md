@@ -397,5 +397,5 @@ checkpoint_benchmark/
 - chatroom（`python -m bench.exp_dat --parts chatroom --turns 50`，使用者要求 2026-12-12）：一個 workflow 連續 50 回合、每回合 1 次 tool call，有 offload；各跑 2 次。
   - DAT-step：history 28.2MB（1,759 event／250 activity，每回合 5 個 activity，其中 4 個的輸入是整份 messages）；PG 磁碟 +8.4–10.2MB（history_node 8.2–8.3MB，PG 會壓縮）；WAL 13.1–14.0MB。推估約 70 回合超過 50MiB 上限。
   - DAT-run：history 81KB；PG 磁碟 +0.25–0.59MB（history_node 98–139KB，其餘是可被 vacuum 回收的更新）；WAL 1.8–1.9MB；MariaDB 寫入 1.21MB（redo＋binlog 5.0MB）。
-  - 以每天 600,000 個 chatroom 推估：DAT-step PG 約 5,000–6,100 GB／天，DAT-run 約 59–84 GB／天（只算 history 表；最壞 354 GB）。是每天新增量，實際佔用取決於 namespace 保留期限。
+  - 規模假設（使用者 2026-12-12）：3,000 位用戶 × 每人每天 10 個 chatroom = 30,000 個／天（`--users`、`--chatrooms-per-user`，結果檔的 `daily`）。DAT-step PG 約 250–310 GB／天，DAT-run 約 3–4 GB／天（只算 history 表；最壞 18 GB）；DAT-run 另有 MariaDB 寫入約 36 GB／天。是每天新增量，實際佔用取決於 namespace 保留期限；線性推估，沒測並發。
   - 方法：假 LLM 每回合用 `/_admin/extend` 把目標加 1，所以每回合 1 次 tool call、接著回最終答案。結果檔 `chatroom_50_dat-*.json`。

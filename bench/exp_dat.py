@@ -18,8 +18,11 @@ Parts:
   chatroom one chatroom = one workflow, --turns turns of one tool call each (offload; the fake LLM's
            target is raised by one per turn). Temporal PG growth per chatroom: history bytes, on-disk
            size (databases, history_node), WAL; DAT-run also its MariaDB writes (user request 2026-12-12).
+           `daily` scales one chatroom to --users x --chatrooms-per-user chatrooms a day (default
+           3,000 users x 10, the user's sizing assumption): a linear estimate, no concurrency measured.
 
-Usage: python -m bench.exp_dat [--parts run,restore,crash,native,chatroom] [--turns 50] [--kinds step,run] [--n 100] [--restore-ns 10,100,300]
+Usage: python -m bench.exp_dat [--parts run,restore,crash,native,chatroom] [--turns 50]
+       [--users 3000] [--chatrooms-per-user 10] [--kinds step,run] [--n 100] [--restore-ns 10,100,300]
 """
 
 from __future__ import annotations
@@ -166,7 +169,27 @@ async def part_run(kind: str, n: int, out: Path, client: Any, native: bool = Fal
 
 # ---------------------------------------------------------------- part: chatroom
 
-async def part_chatroom(kind: str, turns: int, out: Path, client: Any) -> dict[str, Any]:
+USERS = 3000              # sizing assumption for the daily estimate (user, 2026-12-12)
+CHATROOMS_PER_USER = 10   # chatrooms per user per day
+
+
+def daily(res: dict[str, Any], chatrooms: int) -> dict[str, Any]:
+    """One chatroom's measured growth times the chatrooms a day (bytes per day, linear estimate)."""
+    disk = res["pg_disk_delta_bytes"]
+    out = {"chatrooms_per_day": chatrooms,
+           "pg_history_node_bytes": disk["history_node"] * chatrooms,
+           "pg_disk_bytes": (disk["temporal"] + disk["temporal_visibility"]) * chatrooms,
+           "pg_wal_bytes": res["pg_wal_bytes"] * chatrooms,
+           "history_bytes": res["history"]["history_size_bytes"] * chatrooms}
+    if "mariadb" in res:
+        m = res["mariadb"]
+        out["mariadb_write_bytes"] = m["write_total_bytes"] * chatrooms
+        out["mariadb_redo_binlog_bytes"] = (m["redo_bytes"] + m["binlog_bytes"]) * chatrooms
+    return out
+
+
+async def part_chatroom(kind: str, turns: int, out: Path, client: Any,
+                        chatrooms_per_day: int = USERS * CHATROOMS_PER_USER) -> dict[str, Any]:
     """One workflow, `turns` turns, one tool call per turn: what a multi-turn chatroom adds to Temporal's PG."""
     tag = "chatroom"
     conn.use_database(f"fair_{tag}")
@@ -200,6 +223,7 @@ async def part_chatroom(kind: str, turns: int, out: Path, client: Any) -> dict[s
     if kind == "run":
         d = mdb.delta(c0, c1)
         res["mariadb"] = {**_write_stats(flushes), "redo_bytes": d["redo"], "binlog_bytes": d["binlog"]}
+    res["daily"] = daily(res, chatrooms_per_day)
     return res
 
 
@@ -324,6 +348,9 @@ async def main() -> None:
     ap.add_argument("--native-dists", default="fixed-0.8mb:100,huge-only:10,fixed-70mb:2",
                     help="no-offload runs as dist:n pairs (part native)")
     ap.add_argument("--turns", type=int, default=50, help="turns per chatroom (part chatroom)")
+    ap.add_argument("--users", type=int, default=USERS, help="users, for the chatroom part's daily estimate")
+    ap.add_argument("--chatrooms-per-user", type=int, default=CHATROOMS_PER_USER,
+                    help="chatrooms per user per day, for the daily estimate")
     ap.add_argument("--out", default="results/exp_fair")
     a = ap.parse_args()
     out = Path(a.out).resolve()
@@ -356,10 +383,12 @@ async def main() -> None:
                           flush=True)
         if "chatroom" in parts:
             for kind in kinds:
-                r = await part_chatroom(kind, a.turns, out, client)
+                r = await part_chatroom(kind, a.turns, out, client, a.users * a.chatrooms_per_user)
                 (out / f"chatroom_{a.turns}_{side(kind)}.json").write_bytes(dumps(r))
                 print("chatroom", side(kind), {k: r[k] for k in ("tool_calls", "elapsed_s", "pg_wal_bytes",
-                      "pg_disk_delta_bytes")}, r["history"]["history_size_bytes"], flush=True)
+                      "pg_disk_delta_bytes")}, r["history"]["history_size_bytes"],
+                      {k: round(v / 1e9, 1) for k, v in r["daily"].items() if k != "chatrooms_per_day"}, "GB/day",
+                      flush=True)
         if "crash" in parts:
             rows = []
             for kind in kinds:
