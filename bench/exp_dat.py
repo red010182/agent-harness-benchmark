@@ -15,8 +15,11 @@ Parts:
   native   no offload (user request 2026-12-12), as exp_fair's native part: the MCP server is called
            directly, deepagents' own eviction keeps full results in the `files` channel; --native-dists
            (default 0.8 MB x 100, 8-20 MB x 10, 70 MB x 2). Shows where Temporal's size limits stop it.
+  chatroom one chatroom = one workflow, --turns turns of one tool call each (offload; the fake LLM's
+           target is raised by one per turn). Temporal PG growth per chatroom: history bytes, on-disk
+           size (databases, history_node), WAL; DAT-run also its MariaDB writes (user request 2026-12-12).
 
-Usage: python -m bench.exp_dat [--parts run,restore,crash,native] [--kinds step,run] [--n 100] [--restore-ns 10,100,300]
+Usage: python -m bench.exp_dat [--parts run,restore,crash,native,chatroom] [--turns 50] [--kinds step,run] [--n 100] [--restore-ns 10,100,300]
 """
 
 from __future__ import annotations
@@ -33,7 +36,9 @@ from pathlib import Path
 from typing import Any
 
 from bench.common import offload, procs
-from bench.common.config import DEFAULT_SEED
+import httpx
+
+from bench.common.config import DEFAULT_SEED, FAKE_LLM_URL
 from bench.dat import metrics as tm
 from bench.dat import worker as W
 from bench.dat.common import HEARTBEAT_S
@@ -159,6 +164,45 @@ async def part_run(kind: str, n: int, out: Path, client: Any, native: bool = Fal
     return res
 
 
+# ---------------------------------------------------------------- part: chatroom
+
+async def part_chatroom(kind: str, turns: int, out: Path, client: Any) -> dict[str, Any]:
+    """One workflow, `turns` turns, one tool call per turn: what a multi-turn chatroom adds to Temporal's PG."""
+    tag = "chatroom"
+    conn.use_database(f"fair_{tag}")
+    if kind == "run":
+        mdb.reset(mdb.DA_TABLES)
+    _prefix(tag, side(kind))
+    procs.start_run(f"fair_{tag}_{side(kind)}", 0, DIST, DEFAULT_SEED, out)
+    wid = _wid(tag, kind)
+    d0, w0, c0 = tm.disk_bytes(), tm.wal_lsn(), mdb.counters()
+    t0 = time.perf_counter()
+    async with W.serve(kind, procs.PROXY_MCP_URL, client) as info:
+        await W.start(client, kind, wid)
+        for t in range(1, turns + 1):
+            httpx.post(f"{FAKE_LLM_URL}/_admin/extend", json={"n": t}).raise_for_status()  # one more tool call
+            await turn(client, kind, wid, f"Turn {t}: query the next wafer with query_wafer.")
+        await W.close(client, kind, wid)
+        flushes = info["run_turn"].flushes if info["run_turn"] else []
+    elapsed = time.perf_counter() - t0
+    await asyncio.sleep(2)  # let the server finish its writes for the closed workflow
+    d1, w1, c1 = tm.disk_bytes(), tm.wal_lsn(), mdb.counters()
+    hist = await tm.history_stats(client, wid)
+    hist.pop("_event_sizes")
+    llm, mcp = procs.llm_log(), procs.mcp_log()
+    res: dict[str, Any] = {
+        "side": side(kind), "part": tag, "turns": turns, "workflow_id": wid, "elapsed_s": round(elapsed, 2),
+        "tool_calls": sum(1 for x in mcp if x["tool"] == "query_wafer"),
+        "llm_kinds": dict(Counter(x["kind"] for x in llm)),
+        "history": hist, "pg_wal_bytes": tm.wal_bytes(w0, w1),
+        "pg_disk_delta_bytes": {k: d1[k] - d0[k] for k in d0},
+    }
+    if kind == "run":
+        d = mdb.delta(c0, c1)
+        res["mariadb"] = {**_write_stats(flushes), "redo_bytes": d["redo"], "binlog_bytes": d["binlog"]}
+    return res
+
+
 # ---------------------------------------------------------------- part: restore
 
 async def part_restore(kind: str, n: int, out: Path, client: Any) -> dict[str, Any]:
@@ -279,6 +323,7 @@ async def main() -> None:
     ap.add_argument("--k", type=int, default=50)
     ap.add_argument("--native-dists", default="fixed-0.8mb:100,huge-only:10,fixed-70mb:2",
                     help="no-offload runs as dist:n pairs (part native)")
+    ap.add_argument("--turns", type=int, default=50, help="turns per chatroom (part chatroom)")
     ap.add_argument("--out", default="results/exp_fair")
     a = ap.parse_args()
     out = Path(a.out).resolve()
@@ -309,6 +354,12 @@ async def main() -> None:
                           "elapsed_s", "workflow_status", "max_single_value_bytes")},
                           r["history"]["history_size_bytes"], (r.get("mariadb") or {}).get("max_single_value_bytes"),
                           flush=True)
+        if "chatroom" in parts:
+            for kind in kinds:
+                r = await part_chatroom(kind, a.turns, out, client)
+                (out / f"chatroom_{a.turns}_{side(kind)}.json").write_bytes(dumps(r))
+                print("chatroom", side(kind), {k: r[k] for k in ("tool_calls", "elapsed_s", "pg_wal_bytes",
+                      "pg_disk_delta_bytes")}, r["history"]["history_size_bytes"], flush=True)
         if "crash" in parts:
             rows = []
             for kind in kinds:

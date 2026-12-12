@@ -394,3 +394,8 @@ checkpoint_benchmark/
   - **DAT-step 三組都在第 1 次工具呼叫失敗**：deepagents 的 eviction 用 `StateBackend` 寫 `files`，需要 `CONFIG_KEY_READ`；官方插件在 activity 內重建 config 時沒帶它（`CONFIG_KEY_SEND` 是空函式，`temporalio/langgraph/_langgraph_config.py`）。還沒碰到 Temporal 的大小上限。推論：DAT-step 內 deepagents 的檔案工具也不能用。照實記錄，沒有繞過。
   - DAT-run 跟 DA 相同：0.8MB×100 第 100 步寫 80MB 快照失敗（第 50 步 40MB 成功）；8–20MB×10 正常（最大 18.5MB）；70MB×2 第一次寫入就失敗。Temporal history 只有幾 KB。
   - 失敗的 update 之後 workflow 仍是 RUNNING（activity 失敗不會結束 workflow），已手動 terminate。
+- chatroom（`python -m bench.exp_dat --parts chatroom --turns 50`，使用者要求 2026-12-12）：一個 workflow 連續 50 回合、每回合 1 次 tool call，有 offload；各跑 2 次。
+  - DAT-step：history 28.2MB（1,759 event／250 activity，每回合 5 個 activity，其中 4 個的輸入是整份 messages）；PG 磁碟 +8.4–10.2MB（history_node 8.2–8.3MB，PG 會壓縮）；WAL 13.1–14.0MB。推估約 70 回合超過 50MiB 上限。
+  - DAT-run：history 81KB；PG 磁碟 +0.25–0.59MB（history_node 98–139KB，其餘是可被 vacuum 回收的更新）；WAL 1.8–1.9MB；MariaDB 寫入 1.21MB（redo＋binlog 5.0MB）。
+  - 以每天 600,000 個 chatroom 推估：DAT-step PG 約 5,000–6,100 GB／天，DAT-run 約 59–84 GB／天（只算 history 表；最壞 354 GB）。是每天新增量，實際佔用取決於 namespace 保留期限。
+  - 方法：假 LLM 每回合用 `/_admin/extend` 把目標加 1，所以每回合 1 次 tool call、接著回最終答案。結果檔 `chatroom_50_dat-*.json`。

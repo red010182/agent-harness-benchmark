@@ -42,6 +42,17 @@ def idle_wal_rate(seconds: float = 10.0) -> float:
     return wal_bytes(a, wal_lsn()) / seconds
 
 
+def disk_bytes() -> dict[str, int]:
+    """On-disk size of each Temporal database and of its history table (page granularity, 8 KiB)."""
+    out: dict[str, int] = {}
+    for db in DATABASES:
+        with psycopg.connect(_dsn(db), autocommit=True) as c:
+            out[db] = c.execute("SELECT pg_database_size(current_database())").fetchone()[0]
+            if db == "temporal":
+                out["history_node"] = c.execute("SELECT pg_total_relation_size('history_node')").fetchone()[0]
+    return out
+
+
 def table_stats(top: int = 8) -> dict[str, dict[str, Any]]:
     """Largest tables of each Temporal database (rows, total relation bytes)."""
     out: dict[str, dict[str, Any]] = {}
