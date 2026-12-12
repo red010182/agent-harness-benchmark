@@ -33,6 +33,8 @@ dependencies = [
     "litellm==1.106.2",
     "sqlalchemy[asyncio]==2.1.9",
     "pypdf==5.1.0",
+    "temporalio==1.38.0",
+    "temporalio-langgraph==1.0.0",
 ]
 
 [dependency-groups]

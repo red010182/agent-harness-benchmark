@@ -1,0 +1,26 @@
+# Temporal dynamic config for the DAT benchmark (PLAN.md phase 7).
+# The size limits are Temporal's documented defaults, written out so the report can cite them.
+limit.maxIDLength:
+  - value: 255
+    constraints: {}
+limit.blobSize.warn:
+  - value: 524288        # 512 KiB per payload
+    constraints: {}
+limit.blobSize.error:
+  - value: 2097152       # 2 MiB per payload: an activity input/result above this fails the workflow task
+    constraints: {}
+limit.historySize.warn:
+  - value: 10485760      # 10 MiB
+    constraints: {}
+limit.historySize.error:
+  - value: 52428800      # 50 MiB per workflow run: the run is terminated above this
+    constraints: {}
+limit.historyCount.warn:
+  - value: 10240
+    constraints: {}
+limit.historyCount.error:
+  - value: 51200
+    constraints: {}
+system.forceSearchAttributesCacheRefreshOnRead:
+  - value: true
+    constraints: {}

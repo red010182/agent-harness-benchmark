@@ -327,3 +327,65 @@ checkpoint_benchmark/
   - OAI：獨立 venv `envs/openai_agents`（使用者決定：openai-agents 需要 openai>=3，跟 litellm 衝突）。官方 `create_tables` 在 MySQL 上失敗，自己建表，只補上 VARCHAR 長度；`message_data` 維持 TEXT。offload 下寫入 0.31MB（五個中最小）。不 offload：TEXT 64KB 第 1 筆就失敗；LONGTEXT 第 6 次請求超過 context。tracing 已關閉。
   - WSL2 的牆上時鐘會往回跳 0.1–0.45s。restore/crash 改用 `time.monotonic()`，五個 harness 都重跑（`results/exp_fair/mono/`）。之前 SDK crash 0.085s 的異常很可能也是時鐘倒退造成的（OAI 同樣的 0.085s 有直接證據）。ADK 遺失上下文時還會重複執行工具（N=10 第 9 步執行了兩次）。aiomysql 寫入 30/60MB 驗證成功，客戶端沒有上限。
   - 報告：`results/SUMMARY.md`（五個 harness）、`results/exp_fair/adk_oai.md`。
+
+## 第 7 階段：加入 deepagents + Temporal（DAT，2026-12-12 開始）
+
+### 已決（2026-12-12，使用者決定）
+- 推翻 2026-11-28「Temporal 不採用」。原本的理由（寫入量變多、元件變多）改成這一組要量的東西。
+- 只做第 1 部分（持久化，假 LLM，不花 API 費用）。第 2 部分之後再決定。
+- Temporal server 的資料庫用 **PostgreSQL**（Temporal 不支援 MariaDB）。用獨立的 PG 容器，WAL 只算 Temporal 的寫入，不跟其他 harness 混在一起。
+- 只跑 offload（同一個 MCP proxy，4,000 token）。不跑「不 offload」。
+- 兩種 activity 粒度都測：
+  - **DAT-step**：官方插件 `temporalio-langgraph` 1.0.0。deepagents graph 的每個節點（`model`、`tools`、兩個 middleware）都是 activity，LangGraph 只用 `InMemorySaver`，state 全部存在 Temporal history。
+  - **DAT-run**：workflow 只呼叫一個 activity，裡面跑完整的 `agent.ainvoke`（一個 worker 負責一個 run）。activity 裡照樣用 `MariaDBSaver`，thread_id = workflow id，重試時從最後一個 checkpoint 接續。Temporal 負責監督、重試、排程；持久化仍由 LangGraph 負責。
+
+### 探測結果（2026-12-12，未花費）
+- `temporalio` 1.38.0 + `temporalio-langgraph` 1.0.0 可以跟現有釘死的 langgraph 1.2.24／langchain-core 1.8.4 一起安裝。
+- `create_deep_agent` 回傳的 graph 可以取到 `.builder`（StateGraph），只有 4 個節點：`model`、`tools`（ToolNode）、`PatchToolCallsMiddleware.before_agent`、`_ParentNotifierMiddleware.after_agent`。加上 `execute_in` 就能交給插件，不必自己重建 agent。
+- 插件把 node 的 `func`（同步版）當成 activity 執行。MCP 工具是 async，`tools` 節點要換成只有 `afunc` 的包裝，否則會出 `StructuredTool does not support sync invocation`。
+- 插件的 activity input 帶整份 node 輸入（含全部 messages），所以 DAT-step 的 history 預期約 O(N²) 成長。
+- 官方插件只接受 `InMemorySaver`，自訂 checkpointer 一律拒絕。
+- Temporal image：官方範例（temporalio/docker-compose）仍用 `temporalio/auto-setup:1.29.1` + postgres 16；auto-setup 停在 1.29，新版 server 要另外跑 schema 工具。採用 auto-setup 1.29.1，跟官方範例一致。
+
+### 公平性規則
+- **重試**：只有 worker 掛掉、逾時、heartbeat 中斷由 Temporal 重試。應用程式錯誤一律 non-retryable，維持「只有 gateway／假 LLM 端重試」。
+- **heartbeat**：DAT-run 的 activity 會跑很久，`heartbeat_timeout` 設 10 秒，否則當掉後要等 `start_to_close_timeout` 才重試。復原時間會受這個值影響，報告裡寫明。DAT-step 的 activity 也加 heartbeat，設定相同。
+- **message id**：進 graph 前先給 HumanMessage 設 id；ToolMessage 也要有 id，否則 replay 後 id 會變。
+- **子代理**：`task` 子代理整個在 `tools` activity 裡執行，中途當掉要整段重跑。這次的腳本沒有用到子代理。
+- **量測**：Temporal 的 PG 用 `pg_current_wal_insert_lsn()` 算 WAL，加上 `temporal`、`temporal_visibility` 兩個資料庫的表大小；history 大小用 `DescribeWorkflowExecution` 的 history size／event 數。DAT-run 另外照 DA 的方式量 MariaDB 的寫入。
+
+### 實作項目
+1. `pyproject.toml`：`temporalio==1.38.0`、`temporalio-langgraph==1.0.0`。
+2. `docker-compose.yml`：`temporal-postgres`（postgres:16.10，port 55433）+ `temporal`（auto-setup 1.29.1，port 57233），dynamic config 明列 blob／history 上限。
+3. `bench/dat/`：graph 模組（可 import）、workflow、worker／client。
+4. `bench/exp_fair.py`：`run_side`、`part_run`、`part_restore`、`crash_worker`／`crash_resume` 加上 `dat-step`、`dat-run`。
+5. 測試：`tests/test_dat.py`（用 `WorkflowEnvironment.start_local()`，不需要 Docker）。
+
+### 環境狀況
+- 2026-12-12 這個 WSL 裡沒有 `docker` 指令（Docker Desktop 的 WSL integration 沒開）。功能測試先用 Temporal 的本機 dev server（SQLite），正式量測要等 Docker。
+
+### 實作與 dev server 探測（2026-12-12）
+- 程式：`bench/dat/`（`common.py` 設定、`graph.py` 節點改成 activity、`workflows.py`、`worker.py`、`metrics.py`），實驗 `bench/exp_dat.py`（run／restore／crash，沿用 exp_fair 的條件與輔助函式，結果寫進 `results/exp_fair/*dat*`），測試 `tests/test_dat.py`。
+- workflow 設計：一個對話一個長駐 workflow（workflow id = thread id），每個使用者回合是一個 Update，`close` signal 結束。還原 = 新的 worker（新的 cache）接手，DAT-step 靠重播 history 重建 state。
+- `docker-compose.yml` 新增 `temporal-postgres`（55433）、`temporal`（auto-setup 1.29.1，57233）；`docker/temporal/dynamicconfig.yaml` 明列大小上限（單一 payload 2 MiB、history 50 MiB／51,200 events）。
+- 探測（Temporal CLI dev server，in-memory，假 LLM＋假 MCP，`small` 分布、**沒有 offload**）：
+  - N=5：5 次工具呼叫＋final，history 89 events、638KB。
+  - N=50：history 629 events、**28.7MB**（超過 10MB 警告門檻）；單一 activity input 已到 960KB。確認 O(N²)：model 節點的 activity input 是整份 messages。tools 節點只收到工具呼叫本身（langchain 1.5 的 `Send("tools", [tool_call])`），input 很小。
+  - 當掉（N=20、K=10）：新的 worker 程序接手，重做 1 次工具呼叫，第一個動作出現在 kill 後 **10.4 秒**，幾乎都是 heartbeat_timeout（10 秒）。
+- 預期（待正式量測）：offload 下每步約 2KB handle，N=300 的 DAT-step history 可能超過 50MB 上限而被終止；要繼續就得用 continue-as-new，這次不做，照實記錄。
+- 測試：`tests/test_dat.py` 5 passed、1 skipped（DAT-run 需要 MariaDB）。
+- 還沒做：正式量測（需要 Docker：MariaDB、MinIO、Temporal＋PG）、報告。
+- 補充探測：把 `limit.historySize.error` 設成 1MB，N=20 跑到第 8 步時 workflow 被終止（TERMINATED）。等待中的 Update 0.47 秒內失敗（`AcceptedUpdateCompletedWorkflow`），不會卡住；history 統計照樣讀得到。`exp_dat` 每個 turn 另外加 1,800 秒逾時作為保險。
+- 報告對照規則：
+  - DAT-step 的「寫入總量／峰值」用 history bytes／最大 event，對照其他 harness 的應用層寫入。
+  - PG WAL 單獨一欄，不跟 MariaDB 的 redo＋binlog 並列（兩者放大倍數不同：約 0.8 倍對 3.7 倍）。
+  - DAT-run 寫兩個地方（MariaDB checkpoint＋Temporal PG），分開列出，也列出合計。
+  - crash 的 `recovery_s` 旁邊一定要列 `heartbeat_timeout_s`。
+- 正式量測前，先對 compose 的 server（1.29.1）跑小規模（`--n 4 --restore-ns 4 --k 2`）。到目前為止的探測和測試都是在 dev server 1.32.3 上跑的。
+
+### 第 7 階段結果（2026-12-12，只跑 offload）
+- 詳見 `results/exp_fair/dat.md`。
+- run（N=100）：DAT-step history 22.5MB（DA 的 16 倍），最大 event 423KB，PG WAL 7.3MB；DAT-run 的 MariaDB 寫入與 DA 相同（1.39MB），Temporal 只多 2.2KB history、0.24MB WAL。
+- restore：DAT-step N=100 重播多 1.8s；**N=300 約第 157 步 history 52.9MB 超過 50MiB 上限而失敗**。DAT-run 三組都成功。
+- crash：兩者都只重做 1 次呼叫；恢復 13.6s／9.1s，主要是 heartbeat_timeout（10s）。
+- 修正：DAT-run 接續時，`next=()` 不代表回合已完成（Send 路由的工具呼叫還沒執行時也是空的），改看最後一則是否為不帶工具呼叫的 AI 訊息。`tests/test_dat.py` 7 passed（含兩種模式的 crash）。
