@@ -12,8 +12,11 @@ Parts:
            DAT-run: the MariaDB checkpoint), start a new worker, continue; context check as in exp_fair
   crash    a worker process is SIGKILLed while call K+1 hangs; a new worker process takes over. Temporal
            notices the lost activity after heartbeat_timeout (BENCH_DAT_HEARTBEAT_S, default 10 s).
+  native   no offload (user request 2026-12-12), as exp_fair's native part: the MCP server is called
+           directly, deepagents' own eviction keeps full results in the `files` channel; --native-dists
+           (default 0.8 MB x 100, 8-20 MB x 10, 70 MB x 2). Shows where Temporal's size limits stop it.
 
-Usage: python -m bench.exp_dat [--parts run,restore,crash] [--kinds step,run] [--n 100] [--restore-ns 10,100,300]
+Usage: python -m bench.exp_dat [--parts run,restore,crash,native] [--kinds step,run] [--n 100] [--restore-ns 10,100,300]
 """
 
 from __future__ import annotations
@@ -40,6 +43,7 @@ from bench.mariadb import metrics as mdb
 
 TURN_TIMEOUT_S = 1800  # a history above limit.historySize.error terminates the workflow; the update then
                        # fails at once (AcceptedUpdateCompletedWorkflow, dev-server probe 2026-12-12); this is a backstop
+NATIVE_TURN_TIMEOUT_S = 900  # no offload: a stuck workflow task (e.g. an oversized payload) must not cost 30 min
 PROMPT = "Query the wafers one by one with query_wafer until you are told to stop."
 
 
@@ -56,8 +60,8 @@ async def conversation(client: Any, kind: str, wid: str, prompts: list[str | Non
     return [await turn(client, kind, wid, p) for p in prompts]
 
 
-async def turn(client: Any, kind: str, wid: str, prompt: str | None) -> str:
-    return await asyncio.wait_for(W.turn(client, kind, wid, prompt), TURN_TIMEOUT_S)
+async def turn(client: Any, kind: str, wid: str, prompt: str | None, timeout_s: float = TURN_TIMEOUT_S) -> str:
+    return await asyncio.wait_for(W.turn(client, kind, wid, prompt), timeout_s)
 
 
 async def status(client: Any, wid: str, settle_s: float = 0.0) -> str:
@@ -77,6 +81,22 @@ async def status(client: Any, wid: str, settle_s: float = 0.0) -> str:
     return st
 
 
+async def failures(client: Any, wid: str, last: int = 3) -> list[str]:
+    """The last failure events in the history (workflow task / activity failures): which limit stopped it."""
+    try:
+        events = (await client.get_workflow_handle(wid).fetch_history()).events
+    except Exception as e:  # e.g. the history itself too large to fetch
+        return [f"fetch_history: {type(e).__name__}: {str(e)[:200]}"]
+    out = []
+    for ev in events:
+        for f in ("workflow_task_failed_event_attributes", "activity_task_failed_event_attributes"):
+            if ev.HasField(f):
+                at = getattr(ev, f)
+                cause = getattr(at, "cause", None)
+                out.append(f"event {ev.event_id} {f.split('_event')[0]}: cause={cause} {at.failure.message[:200]}")
+    return out[-last:]
+
+
 def _cause(e: BaseException) -> str:
     return f" <- {type(e.__cause__).__name__}: {str(e.__cause__)[:300]}" if e.__cause__ else ""
 
@@ -88,41 +108,47 @@ def _completed(llm: list[dict], n: int) -> bool:
 
 # ---------------------------------------------------------------- part: run
 
-async def part_run(kind: str, n: int, out: Path, client: Any) -> dict[str, Any]:
-    tag = "run"
+async def part_run(kind: str, n: int, out: Path, client: Any, native: bool = False,
+                   dist: str = DIST) -> dict[str, Any]:
+    """native=False: through the offloading proxy. native=True: straight to the fab server, no offload."""
+    tag = ("native" if native else "run") + ("" if dist == DIST else f"-{dist}")
     conn.use_database(f"fair_{tag}")
     if kind == "run":
         mdb.reset(mdb.DA_TABLES)
-    _prefix(tag, side(kind))
-    procs.start_run(f"fair_{tag}_{side(kind)}", n, DIST, DEFAULT_SEED, out)
+    if not native:
+        _prefix(tag, side(kind))
+    procs.start_run(f"fair_{tag}_{side(kind)}", n, dist, DEFAULT_SEED, out)
     wid = _wid(tag, kind)
     pg = tm.pg_available()
     idle = tm.idle_wal_rate(5) if pg else None
     w0, c0 = (tm.wal_lsn() if pg else None), mdb.counters()
     t0 = time.perf_counter()
-    error, flushes = None, []
+    error, rt = None, None
     try:
-        async with W.serve(kind, procs.PROXY_MCP_URL, client) as info:
-            await conversation(client, kind, wid, [PROMPT])
+        async with W.serve(kind, procs.FAKE_MCP_URL if native else procs.PROXY_MCP_URL, client) as info:
+            rt = info["run_turn"]  # DAT-run: its flushes include a failed attempt's (RunTurn's finally)
+            await W.start(client, kind, wid)
+            await turn(client, kind, wid, PROMPT, timeout_s=NATIVE_TURN_TIMEOUT_S if native else TURN_TIMEOUT_S)
             await W.close(client, kind, wid)
-            flushes = info["run_turn"].flushes if info["run_turn"] else []
     except Exception as e:  # e.g. a history or blob size limit (the workflow is then TERMINATED)
         error = f"{type(e).__name__}: {str(e)[:400]}{_cause(e)}"
+    flushes = rt.flushes if rt else []
     elapsed = time.perf_counter() - t0
     w1, c1 = (tm.wal_lsn() if pg else None), mdb.counters()
     hist = await tm.history_stats(client, wid)
     sizes = hist.pop("_event_sizes")
     llm, mcp = procs.llm_log(), procs.mcp_log()
     res: dict[str, Any] = {
-        "side": side(kind), "part": tag, "n": n, "dist": DIST, "workflow_id": wid, "error": error,
+        "side": side(kind), "part": tag, "n": n, "dist": dist, "workflow_id": wid, "error": error,
         "elapsed_s": round(elapsed, 2), "completed": _completed(llm, n),
         "tool_calls": sum(1 for x in mcp if x["tool"] == "query_wafer"),
         "workflow_status": await status(client, wid, settle_s=120 if error else 0), "history": hist, "max_single_value_bytes": hist["event_bytes_max"],
         "temporal_pg": {"wal_bytes": tm.wal_bytes(w0, w1), "idle_wal_bytes_per_s": round(idle, 1),
                         "idle_wal_bytes_over_run": round(idle * elapsed), "tables": tm.table_stats()} if pg else None,
-        "minio": offload.prefix_stats(f"fair/{tag}/{side(kind)}"),
+        "minio": None if native else offload.prefix_stats(f"fair/{tag}/{side(kind)}"),
         "llm": _llm_traffic(llm),
         "_series_events": sizes,
+        **({"failure_events": await failures(client, wid)} if error else {}),
     }
     if kind == "run":  # DA's checkpoints in MariaDB, measured as exp_fair measures DA
         d = mdb.delta(c0, c1)
@@ -251,6 +277,8 @@ async def main() -> None:
     ap.add_argument("--n", type=int, default=100)
     ap.add_argument("--restore-ns", default="10,100,300")
     ap.add_argument("--k", type=int, default=50)
+    ap.add_argument("--native-dists", default="fixed-0.8mb:100,huge-only:10,fixed-70mb:2",
+                    help="no-offload runs as dist:n pairs (part native)")
     ap.add_argument("--out", default="results/exp_fair")
     a = ap.parse_args()
     out = Path(a.out).resolve()
@@ -272,6 +300,15 @@ async def main() -> None:
                     rows.append(r)
                     print("restore", r, flush=True)
                     (out / "restore_dat.json").write_bytes(dumps(rows))
+        if "native" in parts:  # no offload, as exp_fair's native part
+            for dist, n in [(d, int(c)) for d, c in (x.split(":") for x in a.native_dists.split(","))]:
+                for kind in kinds:
+                    r = await part_run(kind, n, out, client, native=True, dist=dist)
+                    (out / f"native_{dist}_{side(kind)}.json").write_bytes(dumps(r))
+                    print("native", dist, side(kind), {k: r[k] for k in ("error", "completed", "tool_calls",
+                          "elapsed_s", "workflow_status", "max_single_value_bytes")},
+                          r["history"]["history_size_bytes"], (r.get("mariadb") or {}).get("max_single_value_bytes"),
+                          flush=True)
         if "crash" in parts:
             rows = []
             for kind in kinds:

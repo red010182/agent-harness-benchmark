@@ -335,6 +335,7 @@ checkpoint_benchmark/
 - 只做第 1 部分（持久化，假 LLM，不花 API 費用）。第 2 部分之後再決定。
 - Temporal server 的資料庫用 **PostgreSQL**（Temporal 不支援 MariaDB）。用獨立的 PG 容器，WAL 只算 Temporal 的寫入，不跟其他 harness 混在一起。
 - 只跑 offload（同一個 MCP proxy，4,000 token）。不跑「不 offload」。
+  - 2026-12-12 更新（使用者要求）：補跑不 offload 的 run，條件同 exp_fair native（0.8MB×100、8–20MB×10、70MB×2），`python -m bench.exp_dat --parts native`。
 - 兩種 activity 粒度都測：
   - **DAT-step**：官方插件 `temporalio-langgraph` 1.0.0。deepagents graph 的每個節點（`model`、`tools`、兩個 middleware）都是 activity，LangGraph 只用 `InMemorySaver`，state 全部存在 Temporal history。
   - **DAT-run**：workflow 只呼叫一個 activity，裡面跑完整的 `agent.ainvoke`（一個 worker 負責一個 run）。activity 裡照樣用 `MariaDBSaver`，thread_id = workflow id，重試時從最後一個 checkpoint 接續。Temporal 負責監督、重試、排程；持久化仍由 LangGraph 負責。
@@ -389,3 +390,7 @@ checkpoint_benchmark/
 - restore：DAT-step N=100 重播多 1.8s；**N=300 約第 157 步 history 52.9MB 超過 50MiB 上限而失敗**。DAT-run 三組都成功。
 - crash：兩者都只重做 1 次呼叫；恢復 13.6s／9.1s，主要是 heartbeat_timeout（10s）。
 - 修正：DAT-run 接續時，`next=()` 不代表回合已完成（Send 路由的工具呼叫還沒執行時也是空的），改看最後一則是否為不帶工具呼叫的 AI 訊息。`tests/test_dat.py` 7 passed（含兩種模式的 crash）。
+- 不 offload（`native_*_dat-*.json`）：
+  - **DAT-step 三組都在第 1 次工具呼叫失敗**：deepagents 的 eviction 用 `StateBackend` 寫 `files`，需要 `CONFIG_KEY_READ`；官方插件在 activity 內重建 config 時沒帶它（`CONFIG_KEY_SEND` 是空函式，`temporalio/langgraph/_langgraph_config.py`）。還沒碰到 Temporal 的大小上限。推論：DAT-step 內 deepagents 的檔案工具也不能用。照實記錄，沒有繞過。
+  - DAT-run 跟 DA 相同：0.8MB×100 第 100 步寫 80MB 快照失敗（第 50 步 40MB 成功）；8–20MB×10 正常（最大 18.5MB）；70MB×2 第一次寫入就失敗。Temporal history 只有幾 KB。
+  - 失敗的 update 之後 workflow 仍是 RUNNING（activity 失敗不會結束 workflow），已手動 terminate。
