@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DA 與 DAT 架構對照</title>
+<meta name="claude:search" content="架構圖頁面，並排比較 deepagents（DA）、deepagents 加 Temporal 逐 node activity（DAT-step）與整個 turn 一個 activity（DAT-run）三種 agent harness。每張圖標出 state 存在哪個資料庫、Temporal history 記了什麼、crash 後如何恢復，並另有概念圖，說明一個 run 的 LLM call 與 tool call 在 DAT-step 各包成一個 activity、在 DAT-run 整個包成一個 activity，以及各自寫入資料庫的次數。附 50 turn chatroom 在 PG 與 MariaDB 的寫入量長條圖，以及可展開的說明：為什麼 checkpoint 存增量而 Temporal history 存全量。頁首先簡短定義三者。深藍底色的技術架構對照圖。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@800&family=Red+Hat+Text:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#0b1433;--pan:#121c45;--ink:#eef1ff;--mut:#a9b3d9;--blue:#3b4fd8;--teal:#4fc1c6;--yel:#f7e463;--red:#e8452c}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Red Hat Text",system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(24px,4vw,56px);padding-inline:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1{font:800 clamp(32px,5vw,48px)/1.05 "Red Hat Display",system-ui,sans-serif;margin:0 0 14px}
+h2{font:800 clamp(24px,3vw,32px)/1.1 "Red Hat Display",system-ui,sans-serif;margin:0 0 6px}
+p{max-width:70ch;margin:0 0 12px}
+.lead{color:var(--mut);font-size:17px}
+nav{display:flex;gap:10px;flex-wrap:wrap;margin-top:18px}
+nav a{color:var(--ink);text-decoration:none;border:1px solid var(--blue);border-radius:8px;padding:10px 16px;min-height:44px}
+nav a:hover,nav a:focus-visible{background:var(--blue);outline:none}
+section{border-top:1px solid #24306a}
+.scroll{overflow-x:auto}
+figure{margin:18px 0 14px;padding:clamp(16px,2.5vw,32px);background:#0f1a45;border-radius:12px;min-width:800px}
+svg.d{display:block;width:100%;height:auto;margin:0 0 14px}
+svg text{fill:var(--ink);font:13px "Red Hat Text",system-ui,sans-serif}
+svg .m{fill:var(--mut);font-size:12px}
+svg .h{font-weight:600}
+svg .rt{fill:var(--red)}
+.b{fill:var(--pan);stroke:#8b97c9;stroke-width:1.2}
+.y{fill:rgba(247,228,99,.08);stroke:var(--yel);stroke-width:1.5}
+.r{fill:rgba(232,69,44,.16);stroke:var(--red);stroke-width:1.8}
+.t{fill:rgba(79,193,198,.12);stroke:var(--teal);stroke-width:1.5}
+.g{fill:none;stroke:var(--blue);stroke-width:1.5;stroke-dasharray:6 5}
+.in{fill:rgba(59,79,216,.1);stroke:var(--blue);stroke-width:1}
+.no{fill:none;stroke:#56608c;stroke-width:1.2;stroke-dasharray:4 5}
+.lA{stroke:#c9d1f2;stroke-width:1.5}
+.lR{stroke:var(--red);stroke-width:4}
+.lT{stroke:var(--teal);stroke-width:2}
+.lY{stroke:var(--yel);stroke-width:1.5}
+.lr{stroke:var(--red);stroke-width:1.6}
+.llm{fill:rgba(59,79,216,.5);stroke:#7d8cf5;stroke-width:1.2}
+.dim{fill:none;stroke:#56608c;stroke-width:1.2}
+.rd{fill:rgba(232,69,44,.06);stroke:var(--red);stroke-width:1.5;stroke-dasharray:5 4}
+.wk{fill:var(--pan);stroke:var(--yel);stroke-width:1.5}
+.pbar{fill:var(--red)}.tbar{fill:var(--teal)}
+svg .tt{fill:var(--teal)}
+polyline{fill:none}
+.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:12px;margin-top:8px}
+.facts div{background:var(--pan);border-radius:10px;padding:14px 16px}
+.facts b{display:block;color:var(--mut);font-weight:600;font-size:14px;margin-bottom:4px}
+.defs{margin-bottom:6px}.defs b{color:var(--yel);font-size:16px}
+.facts .hot{color:var(--red);font-weight:600}
+.bars{display:grid;gap:14px;max-width:900px}
+.sw{display:inline-block;width:12px;height:12px;border-radius:3px;margin:0 4px 0 6px;vertical-align:-1px}
+.track{display:flex}.fill+.fill{border-top-left-radius:0;border-bottom-left-radius:0}
+.row{display:grid;grid-template-columns:6em minmax(0,1fr) minmax(0,13em);gap:12px;align-items:center}
+.track{background:#1a2557;border-radius:6px;height:26px}
+.fill{height:100%;border-radius:6px;min-width:3px}
+.why{background:var(--pan);border-radius:10px;padding:4px 18px;margin-top:18px;max-width:900px}
+.why summary{cursor:pointer;font-weight:600;min-height:44px;display:flex;align-items:center;color:var(--yel)}
+.why summary:focus-visible{outline:2px solid var(--yel);outline-offset:2px}
+.why h3{font-size:17px;margin:16px 0 6px}.why ul{margin:0;padding-left:20px}.why li{margin-bottom:4px}.why[open]{padding-bottom:16px}.why ul+p{margin-top:12px}
+.v{font-weight:600;font-variant-numeric:tabular-nums}
+.code{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:12px}
+.code div{background:var(--pan);border-radius:10px;padding:16px}
+.code ul{margin:6px 0 0;padding-left:20px}
+code{font-size:14px;overflow-wrap:anywhere}
+.note{color:var(--mut);font-size:14px}
+</style>
+</head>
+<body>
+<header class="band"><div class="wrap">
+<h1>DA、DAT-step、DAT-run：state 放在哪裡</h1>
+<p class="lead">三者跑的是同一個 deepagents graph。差別在於誰保存每一步的 state：DA 和 DAT-run 都寫進 MariaDB 的 checkpoint，DAT-step 把每個 node 的完整 messages 寫進 Temporal history（PG）。</p>
+<div class="facts defs">
+<div><b>DA</b>deepagents 單獨跑在自己的服務 process 裡，用 MariaDB 存每一步的 checkpoint。</div>
+<div><b>DAT-step</b>deepagents 加 Temporal，透過官方的 temporalio-langgraph plugin，把每個 node（LLM call、tool call）各包成一個 activity，state 存在 Temporal history（PG）。</div>
+<div><b>DAT-run</b>deepagents 加 Temporal，把整個 run（一個 turn）包成一個 activity，裡面原樣跑 DA，state 仍存 MariaDB。</div>
+</div>
+<nav class="scroll"><a href="#concept">概念</a><a href="#da">DA</a><a href="#step">DAT-step</a><a href="#run">DAT-run</a><a href="#size">寫入量</a><a href="#code">程式改動</a></nav>
+</div></header>
+
+<section class="band" id="concept"><div class="wrap">
+<h2>一個 run 怎麼切成 activity</h2>
+<p>從左到右是一個 run：使用者的 prompt、幾次 LLM call 和 tool call、最後的回覆。紅色虛線框是 activity：Temporal 把每個 activity 派給一個 worker，activity 開始時記下輸入，結束時記下輸出。DAT-step 和 DAT-run 的差別只在框畫多大。</p>
+<div class="scroll"><figure><svg class="d" id="f-concept" viewBox="0 0 1000 600" role="img" aria-label="一個 run 含 9 個 call。DAT-step 把每個 LLM call 和 tool call 各包成一個 activity，分派給不同 worker，每個 activity 開始與結束都寫進 Temporal history，共 18 次；DAT-run 把整個 run 包成一個 activity，由一個 worker 跑完，Temporal history 只寫 2 次，每個 step 另寫一筆 MariaDB checkpoint"></svg>
+<figcaption class="note">簡化圖：9 個 call（5 次 LLM、4 次 tool）。W1–W3 代表一組 worker，任一個有空的都可能領走 activity。實測時 DAT-step 每 turn 另有 before_agent、after_agent 兩個 activity；Temporal 對每個 activity 記 scheduled、started、completed 三個 event，輸入在 scheduled，輸出在 completed。</figcaption></figure></div>
+<div class="facts">
+<div><b>DAT-step 一個 run 的寫入</b><span class="hot">Temporal history 18 次</span>，每次都帶完整 messages；run 越長，每次越大</div>
+<div><b>DAT-run 一個 run 的寫入</b>Temporal history 2 次（turn 輸入、最終回覆）；MariaDB 每個 step 一筆 checkpoint</div>
+<div><b>worker 死掉時</b>DAT-step 只重跑那一個 call；DAT-run 在另一個 worker 重跑 activity，從最後的 checkpoint 接續</div>
+</div>
+</div></section>
+
+<section class="band" id="da"><div class="wrap">
+<h2>DA：一個 process 加 MariaDB</h2>
+<p>graph 在服務自己的 process 裡跑，每個 step 由 MariaDBSaver 寫一筆 checkpoint，不需要 Temporal。</p>
+<div class="scroll"><figure><svg class="d" id="f-da" viewBox="0 0 1000 330" role="img" aria-label="DA：用戶端直接呼叫服務 process，deepagents graph 每個 step 經 MariaDBSaver 寫 checkpoint 到 MariaDB，沒有 Temporal 與 PG"></svg>
+<figcaption class="note">藍色虛線框是同一個 process；青色是 checkpoint 寫入路徑。</figcaption></figure></div>
+<div class="facts">
+<div><b>state 存在</b>MariaDB checkpoint，每個 step 一筆</div>
+<div><b>Temporal 看到什麼</b>沒有 Temporal</div>
+<div><b>crash 後</b>由服務自己偵測，重跑 turn 時以 input=None 從最後的 checkpoint 接續</div>
+</div>
+</div></section>
+
+<section class="band" id="step"><div class="wrap">
+<h2>DAT-step：每個 node 是一個 activity</h2>
+<p><code>temporalio-langgraph</code> plugin 把 LangGraph 的排程放進 workflow，每個 node 交給一個 activity 執行。activity 的輸入和輸出都記進 history，而 model、before_agent、after_agent 的輸入都是完整 messages。</p>
+<div class="scroll"><figure><svg class="d" id="f-step" viewBox="0 0 1000 330" role="img" aria-label="DAT-step：workflow 排程 graph，每個 node 各為一個 activity，每個 activity 的完整 messages 寫進 Temporal history 存在 PG，不用 MariaDB"></svg>
+<figcaption class="note">紅色粗線是 history 成長的來源：每 turn 5 個 activity，每個都帶完整 messages，所以 history 隨 turn 數呈 O(N²) 成長。</figcaption></figure></div>
+<div class="facts">
+<div><b>state 存在</b>Temporal history（PG）；worker 端的 InMemorySaver 靠 replay 重建</div>
+<div><b>50 turn 一個 chatroom</b>history 28.2 MB、1,759 events、250 個 activity；PG +8.4–10.2 MB</div>
+<div><b>限制</b><span class="hot">history 隨 turn 數 O(N²) 成長</span>，Temporal 單一 workflow 的 history 上限 50 MiB、單筆 payload 上限 2 MiB</div>
+</div>
+</div></section>
+
+<section class="band" id="run"><div class="wrap">
+<h2>DAT-run：整個 turn 是一個 activity</h2>
+<p>workflow 每 turn 只呼叫一個 activity，裡面原樣跑 DA。Temporal 看不到 graph 內部，只負責排隊、heartbeat 和 retry。</p>
+<div class="scroll"><figure><svg class="d" id="f-run" viewBox="0 0 1000 330" role="img" aria-label="DAT-run：workflow 每 turn 呼叫一個 activity，activity 內原樣跑 deepagents graph 並經 MariaDBSaver 寫 checkpoint 到 MariaDB，Temporal history 只記 turn 的輸入與回覆"></svg>
+<figcaption class="note">activity 框內和 DA 的 process 框內完全相同；Temporal 只多包了一層。</figcaption></figure></div>
+<div class="facts">
+<div><b>state 存在</b>MariaDB checkpoint（與 DA 同一個 saver、同樣的表）；Temporal 只記每 turn 的輸入和回覆</div>
+<div><b>50 turn 一個 chatroom</b>history 81 KB、559 events；PG +0.25–0.59 MB；MariaDB 1.21 MB</div>
+<div><b>crash 後</b>heartbeat 10 秒沒到，另一個 worker 會 retry 這個 activity，從最後的 checkpoint 接續；用固定的 HumanMessage id 判斷這個 turn 的訊息是否已寫入，避免重複</div>
+</div>
+</div></section>
+
+<section class="band" id="size"><div class="wrap">
+<h2>50 turn 一個 chatroom：DAT-step 寫 28.2 MB，DAT-run 兩個 DB 合計 1.3 MB</h2>
+<p>一個 chatroom、50 turn、每 turn 1 次 tool call，offload 開啟。兩個 DB 都算進去：<span class="sw" style="background:var(--yel)"></span>Temporal 的 PG、<span class="sw" style="background:var(--teal)"></span>MariaDB。</p>
+<div class="bars" id="bars"></div>
+<details class="why">
+<summary>為什麼差這麼多：兩邊都「每 step 存一次」，存的東西不一樣</summary>
+<p>DAT-run 存的是「這一步多了什麼」，DAT-step 存的是「整段對話再抄一份」。</p>
+<h3>DAT-run：MariaDB checkpoint 只存增量</h3>
+<ul>
+<li>LangGraph 的 checkpoint 依 channel 分開存。沒變的 channel 不會重寫，只有變動的 channel 會寫一份新版本。</li>
+<li>messages 用的是 DeltaChannel（beta）：每步只寫新增的那幾則訊息，每 25 步才寫一次完整快照。之前量到 DA 的峰值 87 → 171 → 254 → 338 KB，就是這些快照。</li>
+<li><strong>每 25 步的快照是可選的</strong>：間隔由 <code>snapshot_frequency</code> 設定（deepagents 預設每 50 次更新，約 25 步），可以調大到幾乎不寫快照，LangGraph 仍會每 5,000 個 superstep 強制寫一次。不寫快照的代價是還原要逐筆讀增量：100 次呼叫 0.32 s 對 0.027 s，300 次呼叫 0.95 s 對 0.040 s。</li>
+<li>所以一步大約只寫「新訊息」那幾 KB。50 turn 合計 1.21 MB。</li>
+</ul>
+<h3>DAT-step：Temporal history 每個 activity 都帶全量</h3>
+<ul>
+<li>plugin 把每個 node 當成 activity。activity 的輸入整包記在 ActivityTaskScheduled event，輸出整包記在 ActivityTaskCompleted event。</li>
+<li>model 兩次、before_agent、after_agent 這四個 activity 的輸入都是整份 messages，所以每個 turn 會把整段對話完整寫進 history 4 次。</li>
+<li>Temporal history 只會往後加，不做去重，也沒有增量格式。對話越長，每次寫入就越大，總量是 O(N²)。50 turn 合計 28.2 MB。</li>
+<li>PG 存的時候會壓縮（TOAST），所以磁碟實際只長 8–10 MB，但邏輯上的寫入量和 WAL（13–14 MB）都還是很大。</li>
+</ul>
+<p><strong>一句話</strong>：LangGraph checkpointer 是為「狀態」設計的，所以存增量；Temporal history 是為「可重播的事件紀錄」設計的，每個 activity 的輸入、輸出都要原樣保存。DAT-step 讓 Temporal 去存一個不斷變大的狀態，所以會重複寫很多次。</p>
+<h3>補充：MariaDB 是 O(N) 還是 O(N²)</h3>
+<ul>
+<li>增量部分是 O(N)。</li>
+<li>每 25 步一份的完整快照，總量約 O(N²/25)，係數小很多。</li>
+<li>所以 DAT-run 的 MariaDB 嚴格說也是 O(N²)，只是有 1/25 的折扣。短對話裡看起來接近 O(N)，對話很長時快照才會開始佔大頭。</li>
+<li>快照關掉（調大 <code>snapshot_frequency</code>）就接近純 O(N)，用還原時間換寫入量。</li>
+</ul>
+</details>
+<ul class="note" style="margin-top:14px;padding-left:20px">
+<li>DA 的 chatroom 沒有單獨量；DAT-run 的 activity 裡就是 DA，用同一個 saver、同樣的表，所以 DA 的 MariaDB 數字取 DAT-run 的值（推估）。</li>
+<li>PG WAL 和 MariaDB redo＋binlog 機制不同，放在一起只看量級。範圍取兩次測量的上限：DAT-step WAL 13.1–14.0 MB、DAT-run WAL 1.8–1.9 MB。</li>
+<li>磁碟實際成長：PG 會壓縮大的值（TOAST），DAT-step +8.4–10.2 MB、DAT-run +0.25–0.59 MB；MariaDB 的磁碟成長沒有量。</li>
+</ul>
+</div></section>
+
+<section class="band" id="code"><div class="wrap">
+<h2>程式改動：DAT-run 比較少</h2>
+<div class="code">
+<div><b>DAT-step（約 100 行）</b><ul>
+<li>掛上 <code>LangGraphPlugin</code>，checkpointer 只能用 <code>InMemorySaver</code></li>
+<li><code>for_temporal()</code> 逐一改每個 node：去掉 sync func，加 heartbeat，錯誤改成 non-retryable，ToolMessage 補固定 id</li></ul></div>
+<div><b>DAT-run（約 65 行）</b><ul>
+<li>一個 <code>@activity.defn</code>，裡面就是原本的 DA 程式</li>
+<li>workflow 只做 <code>execute_activity</code></li>
+<li>唯一要動腦的是 retry 的冪等：檢查固定的 HumanMessage id 與最後一則 AI 訊息</li></ul></div>
+</div>
+<p class="note" style="margin-top:12px">程式碼在 <code>bench/dat/</code>：<code>graph.py</code>、<code>workflows.py</code>、<code>worker.py</code>。</p>
+</div></section>
+
+<script>
+{
+const C={A:'#c9d1f2',r:'#e8452c',R:'#e8452c',T:'#4fc1c6',Y:'#f7e463'};
+const defs=p=>`<defs>${Object.entries(C).map(([k,c])=>`<marker id="${p}${k}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="${c}"/></marker>`).join('')}</defs>`;
+const txt=(x,y,L,a='middle',c='')=>[].concat(L).map((l,i)=>`<text x="${x}" y="${y+i*16}" text-anchor="${a}" class="${c}">${l}</text>`).join('');
+const box=(x,y,w,h,L,c='b')=>{const n=[].concat(L).length;return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="8" class="${c}"/>`+txt(x+w/2,y+h/2-(n-1)*8+4.5,L)};
+const cyl=(x,y,w,h,L,c)=>{const r=w/2,e=10,n=[].concat(L).length;return `<path d="M${x} ${y+e}A${r} ${e} 0 0 0 ${x+w} ${y+e}V${y+h-e}A${r} ${e} 0 0 1 ${x} ${y+h-e}Z" class="${c}"/><ellipse cx="${x+r}" cy="${y+e}" rx="${r}" ry="${e}" class="${c}"/>`+txt(x+r,y+h/2+5-(n-1)*8+4.5,L,'middle',c=='no'?'m':'')};
+const mk=p=>{
+  const ln=(x1,y1,x2,y2,k='A')=>`<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" class="l${k}" marker-end="url(#${p}${k})"/>`;
+  const pl=(pts,k='A')=>`<polyline points="${pts}" class="l${k}" marker-end="url(#${p}${k})"/>`;
+  const loop=(x,y,c='b')=>box(x,y,96,34,'before_agent',c)+box(x+117,y,96,34,'model',c)+box(x+234,y,96,34,'after_agent',c)+box(x+117,y+60,96,34,'tools',c)
+    +ln(x+96,y+17,x+117,y+17)+ln(x+213,y+17,x+234,y+17)+ln(x+150,y+34,x+150,y+60)+ln(x+180,y+60,x+180,y+34)
+    +txt(x+222,y+82,'tool call 迴圈','start','m');
+  return {ln,pl,loop};
+};
+const X=i=>11+i*90;
+const calls=['用戶 prompt','LLM','tool','LLM','tool','LLM','tool','LLM','tool','LLM','最終回覆'];
+const kc=i=>calls[i]=='LLM'?'llm':'b';
+const ends=y=>box(X(0),y,78,36,calls[0],'dim')+box(X(10),y,78,36,calls[10],'dim');
+const client=()=>box(10,57,86,56,'用戶端');
+const F={
+ 'f-concept':p=>{const {ln}=mk(p);let s=defs(p)
+   +txt(11,22,'一個 run：使用者送出一次 prompt，到拿到最終回覆','start','h')
+   +calls.map((c,i)=>box(X(i),34,78,40,c,kc(i))+(i<10?ln(X(i)+78,54,X(i+1)-1,54):'')).join('')
+   +'<g transform="translate(0,30)">'+txt(11,116,'DAT-step：每個 LLM call、tool call 各是一個 activity','start','h')+ends(146)
+   +txt(11,232,['任一 worker','領走'],'start','m');
+   for(let i=1;i<10;i++){const c=X(i)+39;s+=`<rect x="${X(i)-5}" y="124" width="88" height="66" rx="8" class="rd"/>`
+     +txt(c,138,'activity','middle','rt')+box(X(i),146,78,36,calls[i],kc(i))
+     +ln(c,190,c,220,'Y')+box(X(i)+9,222,60,26,'W'+((i-1)%3+1),'wk')
+     +ln(c-10,248,c-10,270,'r')+ln(c+10,248,c+10,270,'r')}
+   s+=`<rect x="11" y="272" width="978" height="14" rx="4" class="pbar"/>`
+     +txt(11,306,'Temporal history（PG）：9 個 activity × 開始、結束 ＝ 18 次寫入，每次都帶完整 messages','start','rt')+'</g><g transform="translate(0,60)">'
+     +txt(11,350,'DAT-run：整個 run 包成一個 activity（dat_run.turn），由一個 worker 跑完','start','h')+ends(378)
+     +`<rect x="${X(1)-6}" y="358" width="816" height="62" rx="8" class="rd"/>`+txt(X(1),371,'activity','start','rt');
+   for(let i=1;i<10;i++){const c=X(i)+39;s+=box(X(i),378,78,34,calls[i],kc(i))+(i<9?ln(X(i)+78,395,X(i+1)-1,395):'')+ln(c,412,c,438,'T')}
+   return s+`<rect x="${X(1)-6}" y="440" width="816" height="14" rx="4" class="tbar"/>`
+     +txt(X(1)-6,472,'MariaDB：每個 step 寫一筆 checkpoint（與 DA 相同）','start','tt')
+     +ln(112,420,84,440,'Y')+box(16,440,68,26,'W2','wk')
+     +ln(40,466,40,488,'r')+ln(60,466,60,488,'r')
+     +`<rect x="11" y="490" width="978" height="14" rx="4" class="pbar"/>`
+     +txt(11,524,'Temporal history（PG）：開始、結束 ＝ 2 次寫入（turn 輸入、最終回覆）','start','rt')+'</g>'},
+ 'f-da':p=>{const {ln,loop}=mk(p);return defs(p)
+   +client()+`<rect x="150" y="40" width="150" height="270" rx="8" class="no"/>`+txt(225,230,['沒有 Temporal','也沒有 PG'],'middle','m')
+   +`<rect x="360" y="16" width="410" height="308" rx="12" class="g"/>`+txt(376,38,'API 服務 process','start','h')
+   +`<rect x="376" y="52" width="378" height="142" rx="8" class="in"/>`+txt(390,74,'deepagents graph（LangGraph）','start','m')
+   +loop(400,90)
+   +box(465,240,200,46,'MariaDBSaver','t')+ln(565,194,565,240,'T')+txt(575,222,'每個 step','start','m')
+   +cyl(820,150,170,110,['MariaDB','checkpoint 表'],'t')+ln(665,263,820,212,'T')+txt(735,215,'寫 checkpoint','middle','m')
+   +ln(96,85,360,85)+txt(228,76,'呼叫 turn','middle','m')},
+ 'f-step':p=>{const {ln,pl,loop}=mk(p);return defs(p)
+   +client()+box(150,40,150,90,'Temporal server','y')
+   +cyl(150,210,150,100,['PG','history 表'],'r')+ln(225,130,225,208,'R')+txt(212,160,['每個 activity 的','完整 messages'],'end','rt')
+   +ln(96,85,150,85)+txt(123,76,'Update','middle','m')
+   +`<rect x="360" y="16" width="410" height="308" rx="12" class="g"/>`+txt(376,38,'Temporal worker','start','h')
+   +box(376,50,378,60,['workflow：LangGraph 排程','InMemorySaver（靠 replay 重建）'],'y')
+   +ln(300,72,376,72,'Y')+txt(330,64,'task','middle','m')
+   +txt(400,148,'每個 node 各自是 1 個 activity','start','m')
+   +loop(400,160,'r')
+   +pl('300,115 386,115 386,177 400,177','R')+txt(378,132,'×5 / turn','end','rt')
+   +cyl(820,150,170,110,['MariaDB','（不用）'],'no')},
+ 'f-run':p=>{const {ln,loop}=mk(p);return defs(p)
+   +client()+box(150,40,150,90,'Temporal server','y')
+   +cyl(150,210,150,100,['PG','history 表'],'b')+ln(225,130,225,208)+txt(212,160,['只記每 turn 的','輸入與回覆'],'end','m')
+   +ln(96,85,150,85)+txt(123,76,'Update','middle','m')
+   +`<rect x="360" y="16" width="410" height="308" rx="12" class="g"/>`+txt(376,38,'Temporal worker','start','h')
+   +box(376,48,378,40,'workflow：每 turn 呼叫 1 個 activity','y')
+   +ln(300,68,376,68,'Y')+txt(330,60,'task','middle','m')
+   +`<rect x="376" y="100" width="378" height="214" rx="8" class="in"/>`+txt(390,122,'activity dat_run.turn（每秒 heartbeat）＝ DA','start','m')
+   +ln(300,115,376,115)+txt(330,107,'×1 / turn','middle','m')
+   +loop(400,138)
+   +box(465,258,200,40,'MariaDBSaver','t')+ln(565,232,565,258,'T')
+   +cyl(820,150,170,110,['MariaDB','checkpoint 表'],'t')+ln(665,278,820,215,'T')+txt(735,228,'寫 checkpoint','middle','m')}
+};
+for(const [id,f] of Object.entries(F)) document.getElementById(id).innerHTML=f(id+'-');
+const P='var(--yel)',M='var(--teal)';
+const B=[
+ ['應用層寫入',28.2,[['DA',[[1.21,M]],'MariaDB 約 1.21 MB'],['DAT-step',[[28.2,P]],'PG 28.2 MB'],['DAT-run',[[0.081,P],[1.21,M]],'PG 81 KB ＋ MariaDB 1.21 MB']]],
+ ['儲存層 log（PG WAL／MariaDB redo＋binlog）',14,[['DA',[[5,M]],'MariaDB 約 5.0 MB'],['DAT-step',[[14,P]],'PG 14.0 MB'],['DAT-run',[[1.9,P],[5,M]],'PG 1.9 MB ＋ MariaDB 5.0 MB']]]
+];
+document.getElementById('bars').innerHTML=B.map(([t,max,rows])=>`<b style="margin-top:6px">${t}</b>`+rows.map(([n,seg,l])=>`<div class="row"><span>${n}</span><div class="track">${seg.map(([v,c])=>`<div class="fill" style="width:${v/max*100}%;background:${c}"></div>`).join('')}</div><span class="v">${l}</span></div>`).join('')).join('');
+}
+</script>
+</body>
+</html>

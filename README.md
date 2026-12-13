@@ -12,6 +12,15 @@ Compares five agent harnesses under identical conditions:
 
 All data is synthetic. Most design notes are in Traditional Chinese.
 
+## Reports
+
+| Report | Link |
+|---|---|
+| Part 1: persistence (five harnesses plus DAT-step and DAT-run) | <https://claude.ai/artifact/RLXkPcPdiLUpb5oPtCnpb8> |
+| DA vs DAT-step vs DAT-run: architecture and write size | <https://claude.ai/artifact/SVMo4sv3hK5LUvEU9LTYGC>, copy in [docs/dat_architecture.html](docs/dat_architecture.html) |
+| Part 2: task performance results | [docs/intelligence_benchmark_layerA_results.html](docs/intelligence_benchmark_layerA_results.html) |
+| Part 2: benchmark architecture | [docs/intelligence_benchmark_architecture.html](docs/intelligence_benchmark_architecture.html) |
+
 ## Part 1: persistence
 
 A scripted fake LLM and a synthetic MCP server with large JSON results measure how each harness
